@@ -19,7 +19,7 @@ constexpr SystemTime kGcnEpochUnix{946684800s};
 std::once_flag s_gameEpochOnce;
 OSTime s_gameEpochOffset;
 
-#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L && !_WIN32
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L && !_WIN32 && !defined(__SWITCH__)
 #define CHRONO_TIME_WORKS 1
 #else
 // Apple libc++ currently ships <chrono> with the C++20 timezone database API disabled
@@ -28,6 +28,12 @@ OSTime s_gameEpochOffset;
 // Oh guess what, Microsoft's STL has broken time zone handling evidently,
 // breaks on the new (at the time of writing) Alberta Standard Time.
 // https://github.com/TwilitRealm/dusklight/issues/2734
+//
+// On the Nintendo Switch, libstdc++'s current_zone() looks for /etc/localtime, /etc/timezone and
+// /var/db/zoneinfo on every call, each one a request to the SD card that fails, and then settles on
+// UTC. A game that asks for the calendar time many times a frame spent most of each frame waiting on
+// the card, with the wrong time at the end of it. libnx sets TZ from the console's time zone at
+// startup, so localtime_r and mktime give the console's local time without touching the card.
 #define CHRONO_TIME_WORKS 0
 #endif
 
