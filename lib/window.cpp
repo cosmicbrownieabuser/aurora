@@ -25,6 +25,9 @@
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_pixels.h>
 #include <tracy/Tracy.hpp>
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
@@ -558,6 +561,16 @@ AuroraWindowSize refresh_window_size() {
   AURORA_ASSERT(SDL_GetWindowSize(g_window, &width, &height), "Failed to get window size: {}", SDL_GetError());
   AURORA_ASSERT(SDL_GetWindowSizeInPixels(g_window, &native_fb_w, &native_fb_h),
                 "Failed to get window size in pixels: {}", SDL_GetError());
+#if defined(__SWITCH__)
+  // SDL's Switch backend has no window server to ask: it keeps reporting the size the window was
+  // created with, also after the console is docked. The panel is 1280x720 and the dock outputs
+  // 1920x1080; which one applies comes from the applet (from Alek's Ultimate NX Edition).
+  {
+    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+    native_fb_w = width = docked ? 1920 : 1280;
+    native_fb_h = height = docked ? 1080 : 720;
+  }
+#endif
 
 #ifdef AURORA_ENABLE_GX
   const auto scale = SDL_GetWindowDisplayScale(g_window);

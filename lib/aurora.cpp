@@ -206,7 +206,11 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   window::show_window();
   thread::set_current({
       .name = "Main thread",
+#if defined(__SWITCH__)
+      .affinity = thread::Affinity::Logic,
+#else
       .affinity = thread::Affinity::SharedCache,
+#endif
   });
 
 #ifdef AURORA_ENABLE_GX

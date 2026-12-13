@@ -97,7 +97,11 @@ void start_worker() {
   }
   sWorkerThread = thread::Thread{{
                                      .name = "Aurora FIFO processor",
+#if defined(__SWITCH__)
+                                     .affinity = thread::Affinity::Fifo,
+#else
                                      .affinity = thread::Affinity::SharedCache,
+#endif
                                  },
                                  worker_main};
 }

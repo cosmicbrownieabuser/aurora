@@ -198,7 +198,11 @@ void initialize() {
   g_pendingItems.store(0, std::memory_order_release);
   g_thread = thread::Thread{{
                                 .name = "Aurora render worker",
+#if defined(__SWITCH__)
+                                .affinity = thread::Affinity::Render,
+#else
                                 .affinity = thread::Affinity::SharedCache,
+#endif
                             },
                             worker_main};
 }

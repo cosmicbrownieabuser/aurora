@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <stop_token>
 #include <string>
@@ -11,7 +12,18 @@
 namespace aurora::thread {
 
 enum class Priority { Low, Normal, High };
-enum class Affinity { None, SharedCache };
+enum class Affinity {
+  None,
+  SharedCache,
+  Logic,
+  Render,
+  // GX -> WebGPU translation. Its own core on Switch: the game thread blocks
+  // on this worker inside gfx::create_pass/resolve_pass, so whatever shares a
+  // core with it is taken straight out of the frame.
+  Fifo,
+  // Shader compilation (NAK). Deliberately NOT the Fifo core.
+  Compile,
+};
 
 struct Options {
   std::string name;
@@ -21,6 +33,28 @@ struct Options {
 
 // Applies thread options to the current thread
 void set_current(const Options& options) noexcept;
+
+#if defined(__SWITCH__)
+// A thread whose stack size is chosen by the caller. std::thread cannot ask for one,
+// and the shader compiler Dawn runs on the pipeline thread needs far more stack than
+// libnx gives a thread by default.
+class LargeStackThread {
+public:
+  LargeStackThread() noexcept = default;
+  LargeStackThread(const LargeStackThread&) = delete;
+  LargeStackThread& operator=(const LargeStackThread&) = delete;
+  ~LargeStackThread() { join(); }
+
+  // False if the system could not create the thread.
+  bool start(size_t stackBytes, std::function<void()> body);
+  // Waits for the thread to finish; does nothing if there is none.
+  void join() noexcept;
+
+private:
+  struct Impl;
+  Impl* mImpl = nullptr;
+};
+#endif
 
 class Thread {
 public:

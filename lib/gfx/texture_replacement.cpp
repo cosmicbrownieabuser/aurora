@@ -42,7 +42,12 @@ namespace aurora::texture {
 namespace {
 constexpr Module Log{"aurora::texture"};
 
+#if defined(__SWITCH__)
+// The whole process has about 3 GB on Switch (from Alek's Ultimate NX Edition).
+constexpr uint64_t kReplacementCacheBudgetBytes = 640ull << 20;
+#else
 constexpr uint64_t kReplacementCacheBudgetBytes = 4294967296; // 4GB
+#endif
 constexpr uint64_t kReplacementWildcardTextureHash = kWildcardTextureHash;
 constexpr uint64_t kReplacementWildcardTlutHash = kWildcardTlutHash;
 

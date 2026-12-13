@@ -10,6 +10,7 @@
 #include "../rmlui/pipeline.hpp"
 #endif
 #include "../sqlite_utils.hpp"
+#include "../thread.hpp"
 #include "../webgpu/gpu.hpp"
 
 #include <algorithm>
@@ -80,7 +81,13 @@ constexpr size_t BuildPipelinesPerFrame = 5;
 #else
 constexpr size_t BuildPipelinesPerFrame = 1;
 #endif
+#ifdef __SWITCH__
+// The shader compiler Dawn runs on this thread is deeply recursive, and libnx gives a thread far less
+// stack than it needs (from Alek's Ultimate NX Edition).
+static thread::LargeStackThread g_pipelineThread;
+#else
 static std::thread g_pipelineThread;
+#endif
 static std::atomic_bool g_pipelineThreadEnd = false;
 static std::condition_variable g_pipelineQueueCv;
 static std::condition_variable g_pipelineReadyCv;
@@ -719,6 +726,12 @@ static bool prepare_pipeline_cache_db() {
     return true;
   }
 
+#ifdef __SWITCH__
+  // See gpu_cache.cpp: no on-disk SQLite caches on the console yet.
+  Log.info("Pipeline cache is not available on Switch yet");
+  pipeline_cache_abort();
+  return false;
+#endif
   const auto path = io::fs_path_to_string(io::fs_path_from_string(g_config.cachePath) / "pipeline_cache.db");
   auto ret = sqlite3_open(path.c_str(), &g_pipelineCacheDb);
   if (ret != SQLITE_OK) {
@@ -1146,7 +1159,13 @@ void initialize_pipeline_cache() {
     g_hasPipelineThread = false;
   } else {
     g_hasPipelineThread = true;
+#ifdef __SWITCH__
+    if (!g_pipelineThread.start(8u * 1024u * 1024u, [] { pipeline_worker(); })) {
+      g_hasPipelineThread = false;
+    }
+#else
     g_pipelineThread = std::thread(pipeline_worker);
+#endif
   }
 
   const size_t loadedCount = load_pipeline_cache();
