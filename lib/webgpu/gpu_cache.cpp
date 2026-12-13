@@ -100,13 +100,6 @@ INSERT INTO aurora_schema VALUES ({});)",
 }
 
 static bool cache_init_core() {
-#ifdef __SWITCH__
-  // SQLite's default VFS needs fcntl locking, which libnx does not have, and treats "sdmc:/" paths as
-  // relative. Until the Switch VFS and I/O shims from Alek's Ultimate NX Edition are brought over, the
-  // Dawn cache stays off on the console: shaders are compiled again at every launch.
-  Log.info("Dawn shader cache is not available on Switch yet");
-  return false;
-#endif
   Log.debug("SQLite version {}", sqlite3_libversion());
 
   std::string file = io::fs_path_to_string(cache_path());
@@ -215,6 +208,16 @@ static bool cache_init() {
   if (db) {
     return true;
   }
+
+#ifdef __SWITCH__
+  // SQLite's default VFS needs fcntl locking, which libnx does not have, and treats "sdmc:/" paths as
+  // relative. Until the Switch VFS and I/O shims from Alek's Ultimate NX Edition are brought over, the
+  // Dawn cache stays off on the console: shaders are compiled again at every launch. Said once, as
+  // information: it is not a failure.
+  Log.info("Dawn shader cache is not available on Switch yet");
+  init_abort();
+  return false;
+#endif
 
   if (!cache_init_core()) {
     Log.error("SQLite DB init failed");
