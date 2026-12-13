@@ -1,5 +1,6 @@
 #include "fifo.hpp"
 
+#include "../perf.hpp"
 #include "../thread.hpp"
 #include "command_processor.hpp"
 
@@ -80,6 +81,7 @@ void worker_main(std::stop_token token) noexcept {
     const uint64_t processed = sProcessed.load(std::memory_order_relaxed);
     const uint64_t published = sPublished.load(std::memory_order_acquire);
     if (published != processed) {
+      const perf::Scope busy{perf::Counter::GxBusy};
       process_to(published, std::memory_order_release);
       continue;
     }
@@ -256,6 +258,7 @@ void drain() {
 
     uint64_t processed = sProcessed.load(std::memory_order_acquire);
     if (processed < target) {
+      const perf::Scope waiting{perf::Counter::GxWait};
       do {
         sProcessed.wait(processed, std::memory_order_acquire);
         processed = sProcessed.load(std::memory_order_acquire);

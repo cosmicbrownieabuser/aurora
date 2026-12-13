@@ -1,5 +1,6 @@
 #include "render_worker.hpp"
 
+#include "../perf.hpp"
 #include "../thread.hpp"
 
 #include <algorithm>
@@ -46,6 +47,7 @@ void worker_main(std::stop_token token) {
 
     if (item->work) {
       ZoneScopedN("QueueItem work");
+      const perf::Scope busy{perf::Counter::RenderBusy};
       item->work();
     }
     complete_sync(item->sync);

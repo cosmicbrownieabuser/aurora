@@ -1,5 +1,7 @@
 #include "frame.hpp"
 
+#include "../perf.hpp"
+
 #include "pipeline_cache.hpp"
 #include "readback/readback.hpp"
 #include "recording.hpp"
@@ -625,8 +627,10 @@ std::optional<size_t> acquire_mapped_staging_buffer() {
 bool begin_frame() {
   ZoneScoped;
   // pace_frame_start();
+  const auto slotWaitStart = std::chrono::steady_clock::now();
   const size_t frameSlot = acquire_frame_slot();
   const auto stagingSlot = acquire_mapped_staging_buffer();
+  perf::add(perf::Counter::FrameWait, std::chrono::steady_clock::now() - slotWaitStart);
   if (!stagingSlot) {
     g_frameSlots.release(frameSlot);
     return false;

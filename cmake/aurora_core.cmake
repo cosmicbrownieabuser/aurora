@@ -1,5 +1,6 @@
 add_library(aurora_core STATIC
         lib/aurora.cpp
+        lib/perf.cpp
         lib/device.cpp
         lib/device.hpp
         lib/gamepad.cpp
