@@ -8,6 +8,7 @@
 
 #include "../internal.hpp"
 #include "../io.hpp"
+#include "../sqlite_open.hpp"
 #include "../sqlite_utils.hpp"
 
 #include <sqlite3.h>
@@ -104,9 +105,9 @@ static bool cache_init_core() {
 
   std::string file = io::fs_path_to_string(cache_path());
   Log.debug("Using dawn cache at {}", file);
-  auto ret = sqlite3_open(file.c_str(), &db);
+  auto ret = sqlite::open_cache_db(file.c_str(), &db);
   if (ret != SQLITE_OK) {
-    Log.error("Failed to open database: {}", sqlite3_errmsg(db));
+    Log.error("Failed to open database: {}", db != nullptr ? sqlite3_errmsg(db) : sqlite3_errstr(ret));
     return false;
   }
 
@@ -209,20 +210,29 @@ static bool cache_init() {
     return true;
   }
 
-#ifdef __SWITCH__
-  // SQLite's default VFS needs fcntl locking, which libnx does not have, and treats "sdmc:/" paths as
-  // relative. Until the Switch VFS and I/O shims from Alek's Ultimate NX Edition are brought over, the
-  // Dawn cache stays off on the console: shaders are compiled again at every launch. Said once, as
-  // information: it is not a failure.
-  Log.info("Dawn shader cache is not available on Switch yet");
-  init_abort();
-  return false;
-#endif
-
   if (!cache_init_core()) {
+#ifdef __SWITCH__
+    // On the console a cache that cannot be used is set aside and made again, rather than leaving every
+    // launch without one: it only holds what can be compiled again.
+    sqlite3_finalize(load_stmt);
+    sqlite3_finalize(store_stmt);
+    load_stmt = nullptr;
+    store_stmt = nullptr;
+    sqlite3_close(db);
+    db = nullptr;
+    const auto file = io::fs_path_to_string(cache_path());
+    Log.warn("The Dawn cache {} could not be used; starting a new one", file);
+    sqlite::set_aside_cache_db(file.c_str());
+    if (!cache_init_core()) {
+      Log.error("SQLite DB init failed");
+      init_abort();
+      return false;
+    }
+#else
     Log.error("SQLite DB init failed");
     init_abort();
     return false;
+#endif
   }
 
   Log.debug("SQLite cache init succeeded");

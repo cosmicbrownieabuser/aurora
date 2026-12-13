@@ -86,6 +86,7 @@ if (AURORA_ENABLE_GX)
     target_sources(aurora_core PRIVATE
             lib/webgpu/gpu.cpp
             lib/webgpu/gpu_cache.cpp
+            lib/sqlite_open.cpp
             lib/webgpu/gpu_prof.cpp
             lib/dawn/BackendBinding.cpp
             lib/dawn/TracyPlatform.cpp

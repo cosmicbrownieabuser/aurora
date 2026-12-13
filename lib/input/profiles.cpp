@@ -1,4 +1,5 @@
 #include "port.hpp"
+#include "router.hpp"
 
 #include "../gamepad.hpp"
 #include "../internal.hpp"
@@ -56,9 +57,13 @@ int match(const ControllerIdentity& saved, const ControllerIdentity& current) {
   return serial && saved.vid == current.vid && saved.pid == current.pid ? 1 : 0;
 }
 
+// What assign() last worked from: the sources' generation and `generation` after it ran
+uint64_t assignedSources = 0;
+uint64_t assignedGeneration = 0;
+
 void assign() {
   std::vector<input::SourceId> available;
-  for (const auto& source : input::sources()) {
+  for (const auto& source : input::detail::live_sources()) {
     if (source.kind == input::InputSource::Kind::Controller && controller_identity(source.id)) {
       available.push_back(source.id);
     }
@@ -124,6 +129,20 @@ void assign() {
     if (SDL_GetGamepadPlayerIndex(gamepad) != player) {
       SDL_SetGamepadPlayerIndex(gamepad, player);
     }
+  }
+
+  assignedSources = input::detail::source_generation();
+  assignedGeneration = generation;
+}
+
+// assign() for the paths that run on every pad read and input event (PortState::sync, port_controller,
+// profile_generation): it asks SDL about every controller, and ran several times per port per sample. It
+// works from the live sources, the open gamepads, the port preferences and its own last result; the sources
+// have their generation, every preference change bumps `generation`, and opening or closing a gamepad runs
+// assign() itself (gamepad::resolve_ports). So with both numbers unchanged the result would be the same.
+void assign_if_changed() {
+  if (assignedSources != input::detail::source_generation() || assignedGeneration != generation) {
+    assign();
   }
 }
 
@@ -824,7 +843,7 @@ PortPreference port_preference(uint32_t port) {
 
 input::SourceId port_controller(uint32_t port) {
   detail::initialize_profiles();
-  assign();
+  assign_if_changed();
   return port < 4 ? assigned[port] : 0;
 }
 
@@ -1000,6 +1019,7 @@ bool load_profiles(const std::filesystem::path& path) {
     keyboards = std::move(newKeyboards);
     controllers = std::move(newControllers);
     preferences = std::move(newPreferences);
+    ++generation;
     if (j.contains("device")) {
       auto intensity = [&](const char* key) {
         return static_cast<uint16_t>(std::clamp(j.at("device").value(key, 0.5f), 0.f, 1.f) * 65535.f);
@@ -1030,7 +1050,7 @@ void initialize_profiles() {
 
 uint64_t profile_generation() {
   initialize_profiles();
-  assign();
+  assign_if_changed();
   return generation + binding::control_generation();
 }
 

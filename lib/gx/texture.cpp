@@ -738,7 +738,12 @@ void end_frame() noexcept {
   s_stats.publishBytes = streamingStats.publishBytes;
   ++s_frameCount;
   apply_pending_invalidations();
-  sweep_object_caches();
+  // The object caches hold every texture object seen in the last ObjectCacheIdleFrames frames, and walking
+  // them all took about 2 ms of every frame on the Switch. Entries expire by the frame count, so sweeping every
+  // 32nd frame only lets an idle one stay up to 31 frames longer.
+  if ((s_frameCount & 31) == 0) {
+    sweep_object_caches();
+  }
   s_copyCache.end_frame();
   s_contentCache.end_frame();
   update_cache_stats();

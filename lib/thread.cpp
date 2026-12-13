@@ -331,6 +331,11 @@ void set_current(const Options& options) noexcept {
 
   SDL_SetCurrentThreadPriority(to_sdl_priority(options.priority));
 #if defined(__SWITCH__)
+  // Low is also set in Horizon's own terms, whatever SDL does with it: below the game's threads (0x2C), so a
+  // thread at it only takes the time its core would otherwise spend idle.
+  if (options.priority == Priority::Low) {
+    ::svcSetThreadPriority(::threadGetCurHandle(), 0x30);
+  }
   if (const auto placement = switch_placement(options.affinity)) {
     // The kernel refuses a mask that reaches outside the cores this process owns.
     // That is not fatal: an unpinned thread still runs, wherever it is put.

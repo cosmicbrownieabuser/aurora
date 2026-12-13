@@ -1,5 +1,6 @@
 #include "../gamepad.hpp"
 #include "port.hpp"
+#include "router.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -125,7 +126,7 @@ struct PortState {
     return g_blocked || input::captured_above(controller, input::kGameLayerPriority) ||
            input::captured_above(input::touch_source().id, input::kGameLayerPriority) ||
            input::captured_above(input::device_source().id, input::kGameLayerPriority) ||
-           std::ranges::any_of(input::sources(), [&](const input::InputSource& source) {
+           std::ranges::any_of(input::detail::live_sources(), [&](const input::InputSource& source) {
              return set->references(source.id) && input::captured_above(source.id, input::kGameLayerPriority);
            });
   }

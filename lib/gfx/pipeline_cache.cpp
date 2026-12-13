@@ -9,6 +9,7 @@
 #ifdef AURORA_ENABLE_RMLUI
 #include "../rmlui/pipeline.hpp"
 #endif
+#include "../sqlite_open.hpp"
 #include "../sqlite_utils.hpp"
 #include "../thread.hpp"
 #include "../webgpu/gpu.hpp"
@@ -718,7 +719,11 @@ static void seed_pipeline_cache() {
   }
 }
 
-static bool prepare_pipeline_cache_db() {
+static std::string pipeline_cache_db_path() {
+  return io::fs_path_to_string(io::fs_path_from_string(g_config.cachePath) / "pipeline_cache.db");
+}
+
+static bool prepare_pipeline_cache_db_once() {
   if (g_pipelineCacheBroken) {
     return false;
   }
@@ -726,16 +731,11 @@ static bool prepare_pipeline_cache_db() {
     return true;
   }
 
-#ifdef __SWITCH__
-  // See gpu_cache.cpp: no on-disk SQLite caches on the console yet.
-  Log.info("Pipeline cache is not available on Switch yet");
-  pipeline_cache_abort();
-  return false;
-#endif
-  const auto path = io::fs_path_to_string(io::fs_path_from_string(g_config.cachePath) / "pipeline_cache.db");
-  auto ret = sqlite3_open(path.c_str(), &g_pipelineCacheDb);
+  const auto path = pipeline_cache_db_path();
+  auto ret = sqlite::open_cache_db(path.c_str(), &g_pipelineCacheDb);
   if (ret != SQLITE_OK) {
-    Log.error("Failed to open pipeline cache database: {}", sqlite3_errmsg(g_pipelineCacheDb));
+    Log.error("Failed to open pipeline cache database: {}",
+              g_pipelineCacheDb != nullptr ? sqlite3_errmsg(g_pipelineCacheDb) : sqlite3_errstr(ret));
     pipeline_cache_abort();
     return false;
   }
@@ -839,6 +839,29 @@ INSERT INTO aurora_schema VALUES ({});)",
   }
 
   return true;
+}
+
+// On the console a cache that cannot be opened is set aside once and made again, rather than leaving every
+// launch without one: it only holds what can be rebuilt.
+static bool prepare_pipeline_cache_db() {
+  const bool wasBroken = g_pipelineCacheBroken;
+  if (prepare_pipeline_cache_db_once()) {
+    return true;
+  }
+#ifdef __SWITCH__
+  static bool setAside = false;
+  if (!wasBroken && !setAside) {
+    setAside = true;
+    const auto path = pipeline_cache_db_path();
+    Log.warn("The pipeline cache {} could not be used; starting a new one", path);
+    sqlite::set_aside_cache_db(path.c_str());
+    g_pipelineCacheBroken = false;
+    return prepare_pipeline_cache_db_once();
+  }
+#else
+  (void)wasBroken;
+#endif
+  return false;
 }
 
 static void prune_old_pipeline_cache_versions() {
@@ -1160,7 +1183,14 @@ void initialize_pipeline_cache() {
   } else {
     g_hasPipelineThread = true;
 #ifdef __SWITCH__
-    if (!g_pipelineThread.start(8u * 1024u * 1024u, [] { pipeline_worker(); })) {
+    // On the render core at low priority (thread.cpp): left where libnx puts a new thread, it shared the game
+    // thread's core at the game thread's priority, and every compile took time out of the frame.
+    if (!g_pipelineThread.start(8u * 1024u * 1024u, [] {
+          thread::set_current(thread::Options{.name = "Pipeline compilation",
+                                              .priority = thread::Priority::Low,
+                                              .affinity = thread::Affinity::Compile});
+          pipeline_worker();
+        })) {
       g_hasPipelineThread = false;
     }
 #else

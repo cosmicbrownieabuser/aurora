@@ -101,6 +101,10 @@ InputEvent make_event(const InputSource& source, InputEvent::Payload payload) {
   };
 }
 
+// Counts changes to the set of sources (one added, one gone, a controller remapped), for those that keep
+// something worked out from them (detail::source_generation). Never reset, not even by detail::reset.
+uint64_t g_sourceGeneration = 1;
+
 struct Router {
   std::vector<Layer> layers; // Descending priority
   std::vector<std::unique_ptr<Source>> sources;
@@ -153,6 +157,7 @@ struct Router {
     auto& source = *sources.emplace_back(std::make_unique<Source>());
     source.info = {.id = nextSource++, .kind = kind, .origin = origin};
     source.name = name;
+    ++g_sourceGeneration;
     return source;
   }
 
@@ -244,6 +249,7 @@ struct Router {
       broadcast(*source, SourceChanged::Change::Disconnected);
       source->live = false;
       source->layers.clear();
+      ++g_sourceGeneration;
     });
   }
 
@@ -701,6 +707,7 @@ void remove_gamepad(SDL_JoystickID joystick) {
 
 void remap_gamepad(SDL_JoystickID joystick) {
   if (const Source* source = g_router.find_gamepad(joystick)) {
+    ++g_sourceGeneration;
     g_router.broadcast(*source, SourceChanged::Change::Remapped);
     g_router.drain();
   }
@@ -718,7 +725,27 @@ void focus_lost() {
   });
 }
 
-void reset() { g_router = Router{g_router.nextLayer, g_router.nextSource}; }
+void reset() {
+  g_router = Router{g_router.nextLayer, g_router.nextSource};
+  ++g_sourceGeneration;
+}
+
+uint64_t source_generation() { return g_sourceGeneration; }
+
+const std::vector<InputSource>& live_sources() {
+  static std::vector<InputSource> cached;
+  static uint64_t cachedGeneration = 0;
+  if (cachedGeneration != g_sourceGeneration) {
+    cached.clear();
+    for (const auto& source : g_router.sources) {
+      if (source->live) {
+        cached.push_back(source->info);
+      }
+    }
+    cachedGeneration = g_sourceGeneration;
+  }
+  return cached;
+}
 
 } // namespace detail
 } // namespace aurora::input

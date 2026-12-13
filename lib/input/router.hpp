@@ -4,6 +4,9 @@
 
 #include <aurora/input.hpp>
 
+#include <cstdint>
+#include <vector>
+
 union SDL_Event;
 
 namespace aurora::input::detail {
@@ -21,5 +24,13 @@ void focus_lost();
 
 // Drops every layer and source. Tests only.
 void reset();
+
+// Changes with every source added or gone and every controller remapped: what was worked out from the
+// sources at one value still holds while it stays the same.
+uint64_t source_generation();
+
+// The live sources, as sources() gives them, without building a new list each time. Valid until the next
+// change to the sources; from the thread that handles input.
+const std::vector<InputSource>& live_sources();
 
 } // namespace aurora::input::detail
