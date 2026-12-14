@@ -36,6 +36,9 @@ float aurora_get_fps();
 uint32_t aurora_skipped_draws();
 // Pipelines that draws are waiting for right now (not those only being prepared in the background).
 uint32_t aurora_pipelines_needed();
+// While true, the pipeline thread may use every core's spare time (Switch; elsewhere it changes nothing): for
+// when the game is waiting for pipelines anyway.
+void aurora_set_pipeline_boost(bool boost);
 
 void aurora_enable_vsync(bool enabled);
 

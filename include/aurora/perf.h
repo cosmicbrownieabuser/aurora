@@ -22,6 +22,10 @@ typedef struct {
 
 void aurora_perf_take(AuroraPerfCounters* out);
 
+// The pipeline thread's native handle (Horizon's, on Switch), for a sampling profiler; 0 until it runs, and
+// elsewhere.
+uint32_t aurora_perf_pipeline_thread(void);
+
 #ifdef __cplusplus
 }
 #endif

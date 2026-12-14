@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <functional>
 #include <stop_token>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -33,6 +34,15 @@ struct Options {
 
 // Applies thread options to the current thread
 void set_current(const Options& options) noexcept;
+
+#if defined(__SWITCH__)
+// For the pipeline thread, between pipelines: boosted, it may run on any of the three cores, just below the game's
+// threads, so it takes all the time they leave (while the game waits for pipelines behind a black screen); not
+// boosted, it is back to Compile's core and Low.
+void set_compile_boost(bool boost) noexcept;
+// The calling thread's Horizon handle
+uint32_t current_native_handle() noexcept;
+#endif
 
 #if defined(__SWITCH__)
 // A thread whose stack size is chosen by the caller. std::thread cannot ask for one,

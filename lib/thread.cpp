@@ -351,6 +351,22 @@ void set_current(const Options& options) noexcept {
 }
 
 #if defined(__SWITCH__)
+void set_compile_boost(bool boost) noexcept {
+  const Handle self = ::threadGetCurHandle();
+  if (boost) {
+    // Horizon moves a ready thread to an idle core its mask allows; one priority step below the game's threads
+    // (0x2C), which still take their core whenever they need it
+    ::svcSetThreadCoreMask(self, 2, 0b111);
+    ::svcSetThreadPriority(self, 0x2D);
+  } else {
+    const auto placement = switch_placement(Affinity::Compile);
+    ::svcSetThreadCoreMask(self, placement->start, placement->allowed);
+    ::svcSetThreadPriority(self, 0x30);
+  }
+}
+
+uint32_t current_native_handle() noexcept { return ::threadGetCurHandle(); }
+
 struct LargeStackThread::Impl {
   pthread_t handle{};
   std::function<void()> body;

@@ -1,6 +1,7 @@
 #include "pipeline_cache.hpp"
 
 #include <aurora/gfx.h>
+#include <aurora/perf.h>
 
 #include "clear.hpp"
 #include "frame_packet.hpp"
@@ -105,6 +106,10 @@ static std::atomic_bool g_gpuCachePrunePending = false;
 // aurora_skipped_draws and aurora_pipelines_needed (aurora/gfx.h)
 static std::atomic<uint32_t> g_skippedDraws{0};
 static std::atomic_bool g_makingNeeded = false;
+// aurora_set_pipeline_boost; the worker applies it before its next pipeline
+static std::atomic_bool g_boost = false;
+// aurora_perf_pipeline_thread
+static std::atomic<uint32_t> g_pipelineThreadHandle{0};
 
 static sqlite3* g_pipelineCacheDb = nullptr;
 static sqlite3_stmt* g_pipelineCacheLoadStmt = nullptr;
@@ -1047,6 +1052,13 @@ static void pipeline_worker() {
       pending = std::move(source.front());
       source.pop_front();
     }
+#ifdef __SWITCH__
+    static bool boosted = false;
+    if (const bool boost = g_boost.load(std::memory_order_relaxed); boost != boosted && g_hasPipelineThread) {
+      thread::set_compile_boost(boost);
+      boosted = boost;
+    }
+#endif
     auto result = [&] {
       perf::Scope busy{perf::Counter::CompileBusy};
       return pending.create();
@@ -1223,7 +1235,9 @@ void initialize_pipeline_cache() {
           thread::set_current(thread::Options{.name = "Pipeline compilation",
                                               .priority = thread::Priority::Low,
                                               .affinity = thread::Affinity::Compile});
+          g_pipelineThreadHandle = thread::current_native_handle();
           pipeline_worker();
+          g_pipelineThreadHandle = 0;
         })) {
       g_hasPipelineThread = false;
     }
@@ -1301,6 +1315,10 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
 } // namespace aurora::gfx
 
 uint32_t aurora_skipped_draws() { return aurora::gfx::g_skippedDraws.load(std::memory_order_relaxed); }
+
+uint32_t aurora_perf_pipeline_thread() { return aurora::gfx::g_pipelineThreadHandle.load(std::memory_order_relaxed); }
+
+void aurora_set_pipeline_boost(bool boost) { aurora::gfx::g_boost.store(boost, std::memory_order_relaxed); }
 
 uint32_t aurora_pipelines_needed() {
   std::lock_guard guard{aurora::gfx::g_pipelineMutex};
