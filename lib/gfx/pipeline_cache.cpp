@@ -149,6 +149,14 @@ static int sdl_vfs_read(sqlite3_file* file, void* buffer, int amount, sqlite3_in
     }
     total += static_cast<int>(read);
   }
+  // Bytes 18 and 19 of the header are 2 in a database written with the write-ahead log (a PC's cache), and a
+  // SQLite without it (the Switch's) refuses such a file, as this VFS cannot give it the log's shared memory
+  // either. Only read here, and complete once the program that wrote it has closed it, it is the same as a
+  // database with a rollback journal.
+  if (offset <= 18 && offset + amount >= 20 && dst[18 - offset] == 2 && dst[19 - offset] == 2) {
+    dst[18 - offset] = 1;
+    dst[19 - offset] = 1;
+  }
   return SQLITE_OK;
 }
 
@@ -620,12 +628,11 @@ static sqlite3* open_pipeline_cache_seed_db(const std::string& path) {
   return seedDb;
 }
 
-static void seed_pipeline_cache() {
+static void seed_pipeline_cache_from(const std::string& seedPath) {
   if (g_pipelineCacheBroken || g_pipelineCacheDb == nullptr || g_pipelineCacheUpsertStmt == nullptr) {
     return;
   }
 
-  const auto seedPath = pipeline_cache_seed_path();
   sqlite3* seedDb = open_pipeline_cache_seed_db(seedPath);
   if (seedDb == nullptr) {
     return;
@@ -717,6 +724,22 @@ static void seed_pipeline_cache() {
   if (!readFailed) {
     Log.info("Seeded pipeline cache from '{}' ({} rows merged, {} rows skipped)", seedPath, mergedRows, skippedRows);
   }
+}
+
+static void seed_pipeline_cache() {
+  seed_pipeline_cache_from(pipeline_cache_seed_path());
+#ifdef __SWITCH__
+  // A list of pipelines can also be put next to the saves, so that one recorded elsewhere (a long session on
+  // a PC: the recipes are the same bytes on every platform) is compiled here before it is first needed.
+  if (g_config.userPath != nullptr && g_config.userPath[0] != '\0') {
+    std::string userSeed{g_config.userPath};
+    if (userSeed.back() != '/') {
+      userSeed += '/';
+    }
+    userSeed += InitialPipelineCacheName;
+    seed_pipeline_cache_from(userSeed);
+  }
+#endif
 }
 
 static std::string pipeline_cache_db_path() {
@@ -1200,6 +1223,9 @@ void initialize_pipeline_cache() {
 
   const size_t loadedCount = load_pipeline_cache();
   rebuild_pipeline_cache();
+  if (loadedCount > 0) {
+    Log.info("{} pipelines known from earlier sessions; compiling them in the background", loadedCount);
+  }
   if (!g_pipelineCacheBroken && loadedCount > 0) {
     g_gpuCachePrunePending = true;
   }
