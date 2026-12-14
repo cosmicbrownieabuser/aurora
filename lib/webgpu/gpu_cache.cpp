@@ -1,8 +1,14 @@
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cstdint>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <filesystem>
 #include <vector>
 
@@ -10,6 +16,7 @@
 #include "../io.hpp"
 #include "../sqlite_open.hpp"
 #include "../sqlite_utils.hpp"
+#include "../thread.hpp"
 
 #include <sqlite3.h>
 #include <fmt/format.h>
@@ -30,6 +37,34 @@ static std::mutex cache_mutex;
 static std::vector<XXH128_hash_t> cache_keys_used;
 #if defined(AURORA_CACHE_USE_ZSTD)
 static std::vector<uint8_t> compress_buffer;
+#endif
+
+#if defined(__SWITCH__)
+// On the Switch each store was a transaction of its own on the SD card, made while Dawn creates the pipeline:
+// three quarters of the pipeline thread's time went to writing the cache rather than compiling. There the
+// stores are kept in memory and written by a thread of their own, a batch per transaction, once they stop
+// coming for a moment. Loads look at the waiting stores first.
+#define AURORA_CACHE_WRITE_BEHIND 1
+#endif
+
+#if defined(AURORA_CACHE_WRITE_BEHIND)
+struct PendingStore {
+  XXH128_hash_t key;
+  std::vector<uint8_t> value;
+};
+// Lock order: cache_mutex, then pending_mutex
+static std::mutex pending_mutex;
+static std::condition_variable pending_cv;
+static std::deque<PendingStore> pending_stores;
+// Never destroyed: a std::thread still running when static destructors run would end the program
+static std::thread* writer_thread;
+static bool writer_started;
+static bool writer_stop;
+// Written once new stores have stopped coming for this long, or this long after the first one waiting
+constexpr auto WriteQuiet = std::chrono::milliseconds(300);
+constexpr auto WriteMaxDelay = std::chrono::seconds(3);
+// Stores per transaction; loads can take the database between transactions
+constexpr size_t WriteBatch = 16;
 #endif
 
 constexpr int CACHE_SCHEMA = 2;
@@ -111,8 +146,9 @@ static bool cache_init_core() {
     return false;
   }
 
-  // WAL mode + NORMAL = no need for disk syncs, consistent but not durable is fine.
-  ret = sqlite::exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+  // WAL mode + NORMAL = no need for disk syncs, consistent but not durable is fine. (Switch: no WAL; see
+  // cache_db_pragmas.)
+  ret = sqlite::exec(db, sqlite::cache_db_pragmas());
   if (ret != SQLITE_OK) {
     Log.error("Failed to set pragmas: {}", sqlite3_errmsg(db));
     return false;
@@ -241,6 +277,23 @@ static bool cache_init() {
 }
 
 size_t load_from_cache(void const* key, size_t keySize, void* value, size_t valueSize, void*) {
+#if defined(AURORA_CACHE_WRITE_BEHIND)
+  {
+    // A store still waiting to be written. (One the writer has taken is in the database once cache_mutex is
+    // free: the writer holds it from taking a batch until it is committed.)
+    const auto pendingKey = XXH128(key, keySize, 0);
+    std::lock_guard pendingLock(pending_mutex);
+    for (auto it = pending_stores.rbegin(); it != pending_stores.rend(); ++it) {
+      if (XXH128_isEqual(it->key, pendingKey)) {
+        if (value != nullptr && valueSize == it->value.size() && valueSize != 0) {
+          std::memcpy(value, it->value.data(), valueSize);
+        }
+        return it->value.size();
+      }
+    }
+  }
+#endif
+
   std::lock_guard lock(cache_mutex);
 
   if (!cache_init()) {
@@ -312,7 +365,176 @@ size_t load_from_cache(void const* key, size_t keySize, void* value, size_t valu
   return foundSize;
 }
 
+// One row, inside a transaction, with cache_mutex held
+static bool store_row(const XXH128_hash_t& keyHash, void const* value, size_t valueSize) {
+  const void* storedValue = value;
+  sqlite3_uint64 storedValueSize = valueSize;
+  int compressed = 0;
+#if defined(AURORA_CACHE_USE_ZSTD)
+  const auto bound = ZSTD_compressBound(valueSize);
+  if (ZSTD_isError(bound)) {
+    Log.error("Failed to calculate ZSTD_compressBound: {}", ZSTD_getErrorName(bound));
+    return false;
+  }
+
+  if (compress_buffer.size() < bound) {
+    compress_buffer.resize(bound);
+  }
+
+  const auto compressRet = ZSTD_compress(compress_buffer.data(), compress_buffer.size(), value, valueSize, 0);
+  if (ZSTD_isError(compressRet)) {
+    Log.error("ZSTD compression error: {}", ZSTD_getErrorName(compressRet));
+    return false;
+  }
+
+  if (compressRet < valueSize) {
+    storedValue = compress_buffer.data();
+    storedValueSize = compressRet;
+    compressed = 1;
+  }
+#endif
+
+  check(sqlite3_bind_blob64(store_stmt, 1, &keyHash, sizeof(keyHash), SQLITE_TRANSIENT));
+  check(
+      sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, compressed ? SQLITE_STATIC : SQLITE_TRANSIENT));
+  check(sqlite3_bind_int64(store_stmt, 3, static_cast<sqlite3_int64>(valueSize)));
+  check(sqlite3_bind_int(store_stmt, 4, compressed));
+
+  const auto ret = sqlite3_step(store_stmt);
+  if (ret != SQLITE_DONE) {
+    // Error or something
+    Log.error("Failed to insert row: {}", sqlite3_errmsg(db));
+    sqlite3_reset(store_stmt);
+    sqlite3_clear_bindings(store_stmt);
+    return false;
+  }
+
+  check(sqlite3_reset(store_stmt));
+  check(sqlite3_bind_null(store_stmt, 2));
+  check(sqlite3_bind_null(store_stmt, 4));
+  return true;
+}
+
+#if defined(AURORA_CACHE_WRITE_BEHIND)
+// Writes up to WriteBatch waiting stores in one transaction, with cache_mutex held. False once none are left.
+static bool write_pending_locked() {
+  std::vector<PendingStore> batch;
+  {
+    std::lock_guard pendingLock(pending_mutex);
+    const size_t count = std::min(pending_stores.size(), WriteBatch);
+    batch.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      batch.push_back(std::move(pending_stores.front()));
+      pending_stores.pop_front();
+    }
+  }
+  if (batch.empty()) {
+    return false;
+  }
+  if (!cache_init()) {
+    return true;
+  }
+
+  sqlite::Transaction tx(db, Log, true);
+  if (!tx) {
+    Log.error("Failed to open store transaction");
+    return true;
+  }
+  std::vector<XXH128_hash_t> written;
+  written.reserve(batch.size());
+  for (const auto& store : batch) {
+    if (store_row(store.key, store.value.data(), store.value.size())) {
+      written.push_back(store.key);
+    }
+  }
+  tx.commit();
+  cache_keys_used.insert(cache_keys_used.end(), written.begin(), written.end());
+  return true;
+}
+
+static void cache_writer() {
+  thread::set_current({
+      .name = "Dawn cache writer",
+      .priority = thread::Priority::Low,
+      .affinity = thread::Affinity::Compile,
+  });
+
+  std::unique_lock lock(pending_mutex);
+  while (true) {
+    pending_cv.wait(lock, [] { return writer_stop || !pending_stores.empty(); });
+    if (pending_stores.empty()) {
+      return; // stopping, nothing left
+    }
+
+    // Let a burst of stores (a scene's new pipelines) finish arriving, so it goes in a few transactions
+    const auto first = std::chrono::steady_clock::now();
+    while (!writer_stop && std::chrono::steady_clock::now() - first < WriteMaxDelay) {
+      const size_t count = pending_stores.size();
+      if (!pending_cv.wait_for(lock, WriteQuiet, [count] { return writer_stop || pending_stores.size() != count; })) {
+        break; // quiet
+      }
+    }
+
+    lock.unlock();
+    while (true) {
+      std::lock_guard dbLock(cache_mutex);
+      if (!write_pending_locked()) {
+        break;
+      }
+    }
+    lock.lock();
+  }
+}
+
+static void stop_cache_writer() {
+  {
+    std::lock_guard pendingLock(pending_mutex);
+    writer_stop = true;
+  }
+  pending_cv.notify_all();
+  if (writer_thread != nullptr && writer_thread->joinable()) {
+    writer_thread->join();
+  }
+  // Without a writer (it could not start), or anything stored after it stopped
+  std::lock_guard lock(cache_mutex);
+  while (write_pending_locked()) {
+  }
+}
+#endif
+
 void store_to_cache(void const* key, size_t keySize, void const* value, size_t valueSize, void*) {
+#if defined(AURORA_CACHE_WRITE_BEHIND)
+  PendingStore store{XXH128(key, keySize, 0), {}};
+  const auto* bytes = static_cast<const uint8_t*>(value);
+  store.value.assign(bytes, bytes + valueSize);
+  bool writeNow = false;
+  {
+    std::lock_guard pendingLock(pending_mutex);
+    if (!writer_stop) {
+      pending_stores.push_back(std::move(store));
+      if (!writer_started) {
+        writer_started = true;
+        try {
+          writer_thread = new std::thread(cache_writer);
+        } catch (const std::system_error& e) {
+          Log.warn("Could not start the Dawn cache writer ({}); storing as pipelines are made", e.what());
+        }
+      }
+      writeNow = writer_thread == nullptr;
+    } else {
+      // Shutting down: write it here
+      pending_stores.push_back(std::move(store));
+      writeNow = true;
+    }
+  }
+  if (writeNow) {
+    std::lock_guard lock(cache_mutex);
+    while (write_pending_locked()) {
+    }
+  } else {
+    pending_cv.notify_one();
+  }
+#else
   std::lock_guard lock(cache_mutex);
 
   if (!cache_init()) {
@@ -325,53 +547,14 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
     return;
   }
 
-  const void* storedValue = value;
-  sqlite3_uint64 storedValueSize = valueSize;
-  int compressed = 0;
-#if defined(AURORA_CACHE_USE_ZSTD)
-  const auto bound = ZSTD_compressBound(valueSize);
-  if (ZSTD_isError(bound)) {
-    Log.error("Failed to calculate ZSTD_compressBound: {}", ZSTD_getErrorName(bound));
-    return;
-  }
-
-  if (compress_buffer.size() < bound) {
-    compress_buffer.resize(bound);
-  }
-
-  const auto compressRet = ZSTD_compress(compress_buffer.data(), compress_buffer.size(), value, valueSize, 0);
-  if (ZSTD_isError(compressRet)) {
-    Log.error("ZSTD compression error: {}", ZSTD_getErrorName(compressRet));
-    return;
-  }
-
-  if (compressRet < valueSize) {
-    storedValue = compress_buffer.data();
-    storedValueSize = compressRet;
-    compressed = 1;
-  }
-#endif
-
   const auto keyHash = XXH128(key, keySize, 0);
-  check(sqlite3_bind_blob64(store_stmt, 1, &keyHash, sizeof(keyHash), SQLITE_TRANSIENT));
-  check(
-      sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, compressed ? SQLITE_STATIC : SQLITE_TRANSIENT));
-  check(sqlite3_bind_int64(store_stmt, 3, static_cast<sqlite3_int64>(valueSize)));
-  check(sqlite3_bind_int(store_stmt, 4, compressed));
-
-  const auto ret = sqlite3_step(store_stmt);
-  if (ret != SQLITE_DONE) {
-    // Error or something
-    Log.error("Failed to insert row: {}", sqlite3_errmsg(db));
+  if (!store_row(keyHash, value, valueSize)) {
     return;
   }
-
-  check(sqlite3_reset(store_stmt));
-  check(sqlite3_bind_null(store_stmt, 2));
-  check(sqlite3_bind_null(store_stmt, 4));
 
   tx.commit();
   cache_keys_used.push_back(keyHash);
+#endif
 }
 
 void cache_prune() {
@@ -438,6 +621,9 @@ void cache_prune() {
 }
 
 void cache_shutdown() {
+#if defined(AURORA_CACHE_WRITE_BEHIND)
+  stop_cache_writer();
+#endif
 #if defined(AURORA_CACHE_USE_ZSTD)
   compress_buffer.clear();
 #endif

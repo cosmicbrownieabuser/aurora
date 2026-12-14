@@ -84,9 +84,17 @@ sqlite3_syscall_ptr g_realStat = nullptr;
 sqlite3_syscall_ptr g_realFstat = nullptr;
 bool g_statNoted = false;
 
+// The size from lseek(SEEK_END), one request to the file system, where libnx's fstat() makes four (the size, and
+// each of three timestamps converted by the time service). The position is put back where it was.
 off_t file_size(int fd) {
-  struct stat st{};
-  return reinterpret_cast<FstatFn>(g_realFstat)(fd, &st) == 0 ? st.st_size : -1;
+  const off_t position = ::lseek(fd, 0, SEEK_CUR);
+  if (position < 0) {
+    struct stat st{};
+    return reinterpret_cast<FstatFn>(g_realFstat)(fd, &st) == 0 ? st.st_size : -1;
+  }
+  const off_t size = ::lseek(fd, 0, SEEK_END);
+  ::lseek(fd, position, SEEK_SET);
+  return size;
 }
 
 // Zeros from `from` up to `to`, written with `writeAt`
@@ -241,6 +249,14 @@ int open_cache_db(const char* path, sqlite3** db) { return sqlite3_open(path, db
 #endif
 
 namespace aurora::sqlite {
+
+const char* cache_db_pragmas() {
+#ifdef __SWITCH__
+  return "PRAGMA journal_mode=PERSIST; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=OFF;";
+#else
+  return "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+#endif
+}
 
 void set_aside_cache_db(const char* path) {
   const std::string original{path};
