@@ -1,5 +1,7 @@
 #include "pipeline_cache.hpp"
 
+#include <aurora/gfx.h>
+
 #include "clear.hpp"
 #include "frame_packet.hpp"
 #include "resources.hpp"
@@ -100,6 +102,9 @@ static std::deque<PendingPipeline> g_pipelineQueue;
 static std::deque<PendingPipeline> g_backgroundPipelineQueue;
 static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
 static std::atomic_bool g_gpuCachePrunePending = false;
+// aurora_skipped_draws and aurora_pipelines_needed (aurora/gfx.h)
+static std::atomic<uint32_t> g_skippedDraws{0};
+static std::atomic_bool g_makingNeeded = false;
 
 static sqlite3* g_pipelineCacheDb = nullptr;
 static sqlite3_stmt* g_pipelineCacheLoadStmt = nullptr;
@@ -1038,6 +1043,7 @@ static void pipeline_worker() {
         break;
       }
       auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
+      g_makingNeeded = &source == &g_pipelineQueue;
       pending = std::move(source.front());
       source.pop_front();
     }
@@ -1050,6 +1056,7 @@ static void pipeline_worker() {
       std::lock_guard lock{g_pipelineMutex};
       g_pipelines.try_emplace(pending.hash, std::move(result));
       g_pendingPipelines.erase(pending.hash);
+      g_makingNeeded = false;
       hasMore = !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty();
     }
     if (!g_hasPipelineThread) {
@@ -1283,6 +1290,8 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
   std::lock_guard guard{g_pipelineMutex};
   const auto it = g_pipelines.find(ref);
   if (it == g_pipelines.end() || !it->second.main) {
+    // Only draws ask, so this is a draw left out
+    g_skippedDraws.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
   pipeline = it->second;
@@ -1290,3 +1299,10 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
 }
 
 } // namespace aurora::gfx
+
+uint32_t aurora_skipped_draws() { return aurora::gfx::g_skippedDraws.load(std::memory_order_relaxed); }
+
+uint32_t aurora_pipelines_needed() {
+  std::lock_guard guard{aurora::gfx::g_pipelineMutex};
+  return static_cast<uint32_t>(aurora::gfx::g_pipelineQueue.size()) + (aurora::gfx::g_makingNeeded ? 1u : 0u);
+}

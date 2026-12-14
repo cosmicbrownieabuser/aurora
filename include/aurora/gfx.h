@@ -31,6 +31,12 @@ typedef struct {
 const AuroraStats* aurora_get_stats();
 float aurora_get_fps();
 
+// Draws skipped so far because their pipeline was not made yet: what pops in. Counted since startup; compare two
+// readings.
+uint32_t aurora_skipped_draws();
+// Pipelines that draws are waiting for right now (not those only being prepared in the background).
+uint32_t aurora_pipelines_needed();
+
 void aurora_enable_vsync(bool enabled);
 
 #ifdef __cplusplus
