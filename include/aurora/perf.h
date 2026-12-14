@@ -16,6 +16,8 @@ typedef struct {
   uint64_t frameWaitNs;
   // The render thread running its queued work (encoding, submitting, presenting)
   uint64_t renderBusyNs;
+  // The pipeline thread making pipelines (compiling them, or loading them from Dawn's cache)
+  uint64_t compileBusyNs;
 } AuroraPerfCounters;
 
 void aurora_perf_take(AuroraPerfCounters* out);

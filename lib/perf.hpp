@@ -6,7 +6,7 @@
 
 namespace aurora::perf {
 
-enum class Counter { GxWait, GxBusy, FrameWait, RenderBusy, Count };
+enum class Counter { GxWait, GxBusy, FrameWait, RenderBusy, CompileBusy, Count };
 
 extern std::atomic<uint64_t> g_counters[static_cast<int>(Counter::Count)];
 

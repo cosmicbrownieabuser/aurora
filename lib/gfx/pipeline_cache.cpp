@@ -6,6 +6,7 @@
 #include "hash.hpp"
 #include "../gx/pipeline.hpp"
 #include "../io.hpp"
+#include "../perf.hpp"
 #ifdef AURORA_ENABLE_RMLUI
 #include "../rmlui/pipeline.hpp"
 #endif
@@ -1040,7 +1041,10 @@ static void pipeline_worker() {
       pending = std::move(source.front());
       source.pop_front();
     }
-    auto result = pending.create();
+    auto result = [&] {
+      perf::Scope busy{perf::Counter::CompileBusy};
+      return pending.create();
+    }();
     const auto pipelineCount = result.pipeline_count();
     {
       std::lock_guard lock{g_pipelineMutex};

@@ -17,6 +17,7 @@ void aurora_perf_take(AuroraPerfCounters* out) {
       .gxBusyNs = take(Counter::GxBusy),
       .frameWaitNs = take(Counter::FrameWait),
       .renderBusyNs = take(Counter::RenderBusy),
+      .compileBusyNs = take(Counter::CompileBusy),
   };
   if (out != nullptr) {
     *out = counters;
